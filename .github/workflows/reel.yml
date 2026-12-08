@@ -1,0 +1,33 @@
+name: NewsNotes Reels
+# NewsNotes plugin ke liye Reel video banata hai (har 10 min, subah 7 se raat 11 IST)
+on:
+  schedule:
+    - cron: '*/10 1-17 * * *'
+  workflow_dispatch:
+jobs:
+  reel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Reel banao
+        env:
+          SITE: https://hinglish-news.in
+          KEY: ${{ secrets.HN_KEY }}
+        run: |
+          UA='Mozilla/5.0 (NewsNotes-Reel-Bot)'
+          curl -fsS -A "$UA" -H "X-HN-Key: $KEY" "$SITE/wp-json/hn-social/v1/reel-jobs" -o jobs.json || { echo 'Site se kaam nahi mila'; exit 0; }
+          n=$(jq '.jobs|length' jobs.json); echo "Kaam: $n"; [ "$n" = "0" ] && exit 0
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          for row in $(jq -r '.jobs[] | @base64' jobs.json); do
+            id=$(echo $row | base64 -d | jq -r .id); card=$(echo $row | base64 -d | jq -r .card); end=$(echo $row | base64 -d | jq -r .end)
+            echo "Reel #$id"
+            if curl -fsS -A "$UA" "$card" -o c.jpg && curl -fsS -A "$UA" "$end" -o e.jpg && \
+               ffmpeg -y -hide_banner -loglevel error -i c.jpg -loop 1 -framerate 30 -t 4 -i e.jpg -f lavfi -t 13.4 -i anullsrc=r=44100:cl=stereo \
+                 -filter_complex "[0:v]scale=1188:2112,zoompan=z='min(zoom+0.0007,1.09)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=300:s=1080x1920:fps=30,format=yuv420p[a];[1:v]scale=1080:1920,fps=30,format=yuv420p[b];[a][b]xfade=transition=fade:duration=0.6:offset=9.4[v]" \
+                 -map '[v]' -map 2:a -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -r 30 -c:a aac -b:a 64k -shortest -movflags +faststart out.mp4; then
+              curl -fsS -A "$UA" -H "X-HN-Key: $KEY" -F id=$id -F "video=@out.mp4;type=video/mp4" "$SITE/wp-json/hn-social/v1/reel-done" && echo ' bhej di'
+            else
+              curl -fsS -A "$UA" -H "X-HN-Key: $KEY" -F id=$id -F err=ffmpeg_fail "$SITE/wp-json/hn-social/v1/reel-done" || true
+            fi
+            rm -f c.jpg e.jpg out.mp4
+          done
