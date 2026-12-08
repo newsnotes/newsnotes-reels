@@ -1,5 +1,6 @@
 name: NewsNotes Reels
-# NewsNotes plugin ke liye Reel video banata hai (har 10 min, subah 7 se raat 11 IST)
+# NewsNotes plugin ke liye Reel video banata hai (har 10 min, subah 7 se raat 11 IST).
+# Script aur fonts har baar site se aate hain, isliye yahan kuch badalna nahi padta.
 on:
   schedule:
     - cron: '*/10 1-17 * * *'
@@ -7,27 +8,33 @@ on:
 jobs:
   reel:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      SITE: https://hinglish-news.in
+      KEY: ${{ secrets.HN_KEY }}
+      UA: 'Mozilla/5.0 (NewsNotes-Reel-Bot)'
     steps:
-      - name: Reel banao
-        env:
-          SITE: https://hinglish-news.in
-          KEY: ${{ secrets.HN_KEY }}
+      - name: Kaam dekho
+        id: jobs
         run: |
-          UA='Mozilla/5.0 (NewsNotes-Reel-Bot)'
-          curl -fsS -A "$UA" -H "X-HN-Key: $KEY" "$SITE/wp-json/hn-social/v1/reel-jobs" -o jobs.json || { echo 'Site se kaam nahi mila'; exit 0; }
-          n=$(jq '.jobs|length' jobs.json); echo "Kaam: $n"; [ "$n" = "0" ] && exit 0
+          curl -fsS -A "$UA" -H "X-HN-Key: $KEY" "$SITE/wp-json/hn-social/v1/reel-jobs" -o jobs.json || { echo 'Site se kaam nahi mila'; echo n=0 >> $GITHUB_OUTPUT; exit 0; }
+          n=$(jq '.jobs|length' jobs.json); echo "Kaam: $n"; echo n=$n >> $GITHUB_OUTPUT
+      - uses: actions/setup-python@v5
+        if: steps.jobs.outputs.n != '0'
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        if: steps.jobs.outputs.n != '0'
+        with:
+          path: ~/nnvoices
+          key: piper-hi-v1
+      - name: Reel banao
+        if: steps.jobs.outputs.n != '0'
+        run: |
+          mkdir -p kit/fonts
+          for f in $(curl -fsS -A "$UA" -H "X-HN-Key: $KEY" "$SITE/wp-json/hn-social/v1/reel-kit" | jq -r '.files[]'); do
+            curl -fsS -A "$UA" -H "X-HN-Key: $KEY" "$SITE/wp-json/hn-social/v1/reel-kit?f=$f" -o "kit/$f"; done
+          pip install -q -r kit/requirements.txt
           command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
-          for row in $(jq -r '.jobs[] | @base64' jobs.json); do
-            id=$(echo $row | base64 -d | jq -r .id); card=$(echo $row | base64 -d | jq -r .card); end=$(echo $row | base64 -d | jq -r .end)
-            echo "Reel #$id"
-            if curl -fsS -A "$UA" "$card" -o c.jpg && curl -fsS -A "$UA" "$end" -o e.jpg && \
-               ffmpeg -y -hide_banner -loglevel error -i c.jpg -loop 1 -framerate 30 -t 4 -i e.jpg -f lavfi -t 13.4 -i anullsrc=r=44100:cl=stereo \
-                 -filter_complex "[0:v]scale=1188:2112,zoompan=z='min(zoom+0.0007,1.09)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=300:s=1080x1920:fps=30,format=yuv420p[a];[1:v]scale=1080:1920,fps=30,format=yuv420p[b];[a][b]xfade=transition=fade:duration=0.6:offset=9.4[v]" \
-                 -map '[v]' -map 2:a -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -r 30 -c:a aac -b:a 64k -shortest -movflags +faststart out.mp4; then
-              curl -fsS -A "$UA" -H "X-HN-Key: $KEY" -F id=$id -F "video=@out.mp4;type=video/mp4" "$SITE/wp-json/hn-social/v1/reel-done" && echo ' bhej di'
-            else
-              curl -fsS -A "$UA" -H "X-HN-Key: $KEY" -F id=$id -F err=ffmpeg_fail "$SITE/wp-json/hn-social/v1/reel-done" || true
-            fi
-            rm -f c.jpg e.jpg out.mp4
-          done
+          [ -f ~/nnvoices/hi_IN-rohan-medium.onnx ] || python -m piper.download_voices hi_IN-priyamvada-medium hi_IN-rohan-medium --data-dir ~/nnvoices
+          NN_VOICES=~/nnvoices python kit/run.py jobs.json
